@@ -1,0 +1,6 @@
+{
+  "name": "Fog Mode – Train Connection Risk Alert System",
+  "description": "Train connection risk assessment dashboard and AWS serverless starter project using Python, Lambda, DynamoDB, EventBridge Scheduler, and SNS. Demo data only.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

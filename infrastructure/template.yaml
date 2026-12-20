@@ -1,0 +1,192 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Fog Mode - Train Connection Risk Alert System (MVP).
+  Deploys DynamoDB tables, SNS email topic, API Lambda, EventBridge Scheduler
+  Lambda, and HTTP API Gateway with least-privilege IAM policies.
+  NOTE: Uses clearly labeled demo data until a verified live train API is connected.
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Description: Email address that will receive Amazon SNS HIGH-risk alerts (must confirm subscription email).
+  ScheduleExpression:
+    Type: String
+    Default: rate(15 minutes)
+    Description: How often EventBridge Scheduler checks journeys for risk changes.
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 15
+    MemorySize: 256
+    Environment:
+      Variables:
+        JOURNEYS_TABLE_NAME: !Ref JourneysTable
+        ALERTS_TABLE_NAME: !Ref AlertsTable
+        SNS_TOPIC_ARN: !Ref HighRiskAlertTopic
+
+Resources:
+  JourneysTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: FogModeJourneys
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: journey_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: journey_id
+          KeyType: HASH
+
+  AlertsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: FogModeAlerts
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: alert_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: alert_id
+          KeyType: HASH
+
+  HighRiskAlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: fog-mode-high-risk-alerts
+
+  AlertEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref HighRiskAlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  FogModeHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowMethods:
+          - GET
+          - POST
+          - PUT
+          - DELETE
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+
+  FogModeApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: fog-mode-api
+      CodeUri: ../backend/src/
+      Handler: handler.lambda_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JourneysTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AlertsTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt HighRiskAlertTopic.TopicName
+      Events:
+        Health:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogModeHttpApi
+            Path: /health
+            Method: GET
+        ListJourneys:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogModeHttpApi
+            Path: /journeys
+            Method: GET
+        CreateJourney:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogModeHttpApi
+            Path: /journeys
+            Method: POST
+        UpdateJourney:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogModeHttpApi
+            Path: /journeys/{id}
+            Method: PUT
+        DeleteJourney:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogModeHttpApi
+            Path: /journeys/{id}
+            Method: DELETE
+        ListAlerts:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogModeHttpApi
+            Path: /alerts
+            Method: GET
+        SeedDemo:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FogModeHttpApi
+            Path: /seed-demo
+            Method: POST
+
+  FogModeSchedulerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: fog-mode-scheduler
+      CodeUri: ../backend/src/
+      Handler: scheduler_handler.lambda_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JourneysTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AlertsTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt HighRiskAlertTopic.TopicName
+
+  SchedulerExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: InvokeFogModeSchedulerLambda
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt FogModeSchedulerFunction.Arn
+
+  PeriodicRiskCheckSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: fog-mode-periodic-risk-check
+      ScheduleExpression: !Ref ScheduleExpression
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      Target:
+        Arn: !GetAtt FogModeSchedulerFunction.Arn
+        RoleArn: !GetAtt SchedulerExecutionRole.Arn
+        Input: '{"simulate_demo_drift": true}'
+
+Outputs:
+  ApiBaseUrl:
+    Description: Base URL for the deployed Fog Mode HTTP API (set as VITE_API_BASE_URL in frontend).
+    Value: !Sub "https://${FogModeHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  JourneysTableName:
+    Value: !Ref JourneysTable
+  AlertsTableName:
+    Value: !Ref AlertsTable
+  SnsTopicArn:
+    Value: !Ref HighRiskAlertTopic
